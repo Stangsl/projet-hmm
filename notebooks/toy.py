@@ -4,14 +4,27 @@ toy.py -- le jouet du papier DCPS (mélange de 25 gaussiennes), en numpy, en dim
 Tout ce dont les notebooks 02 (filtre particulaire), 03 (DPS) et 04 (DCPS) ont besoin, en forme close :
 débruiteur exact et sa jacobienne, score, pont gaussien, DDPM, posterior exact, évidence exacte log p(y),
 cost-to-go exact g_k^*, approximation DPS de g_k^* et son gradient, distance de Wasserstein tranchée (SW).
+Et aussi : l'échantillonneur DCPS (section 6) et de quoi comparer les méthodes entre elles (section 7).
 
 Conventions (celles du papier et du notebook 01) :
   - alphas[k] est l'alpha CUMULÉ (le "alpha barre" du DDPM), alphas[0] = 1, alphas[n] ~ 0 ;
   - X_k = sqrt(alpha_k) X_0 + sqrt(1 - alpha_k) eps ;
   - la plupart des fonctions prennent a = alphas[k] (un réel) plutôt que k : aucune variable globale ;
-  - x : tableau (N, d) ; y : (d_y,) ; A : (d_y, d) ; les log-densités sont normalisées (vraies densités).
+  - x : tableau (N, d) ; y : (d_y,) ; A : (d_y, d) ; les log-densités sont normalisées (vraies densités) ;
+  - un échantillonneur a la signature sampler(N, alphas, prior, pb, rng) -> tableau (N, d).
 Avec make_prior(d=2, seed=0) et make_problem(prior, d_y=1, sigma_y=1.0, seed=10), on retrouve exactement
 le prior et le problème du notebook 01 (y = -14.61).
+
+Comparer une méthode au vrai posterior (mêmes graines, même métrique pour tout le monde) :
+    sw = evaluer(dcps_sample, alphas, prior, pb)      # R = 10 distances SW, une par répétition
+Un DPS écrit avec la même signature, dps_sample(N, alphas, prior, pb, rng), se compare de la même façon.
+
+Lancer l'expérience de la partie 04 (DCPS sur le jouet 2D, 10 répétitions, boxplots) :
+    python notebooks/toy.py      ->  resultats/04_dcps_jouet.csv et resultats/04_dcps_jouet.png
+
+Source de DCPS : Janati et al. (2024), Algorithme 1 et Annexe A.2, réécrit en numpy à partir du papier. Deux détails
+de l'Algorithme 1 (le Langevin « apprivoisé » et le pas de gradient normalisé) ont été vérifiés dans le code officiel
+(https://github.com/Badr-MOUFAD/dcps, src/posterior_samplers/dcps.py), sans en reprendre de ligne.
 """
 from dataclasses import dataclass
 
@@ -65,9 +78,9 @@ class GaussMixture:
         return logsumexp(lp, axis=1)
 
 
-
+# ---------------------------------------------------------------------------------------------
 # 1. Le prior, le planning, le problème inverse
-
+# ---------------------------------------------------------------------------------------------
 def make_prior(d=2, seed=0):
     """Mélange de 25 gaussiennes N(m_i, I) ; m_i = 8 (a, b, a, b, ...) avec a, b dans {-2, ..., 2} ;
     poids ~ Dirichlet(1, ..., 1). d doit être pair (d = 2, 10, 100 dans le papier)."""
@@ -127,14 +140,19 @@ def log_marginal(x, a, prior):
 
 
 def log_responsibilities(x, a, prior):
-    """log r_i(x) = log P(composante i | X_k = x), avec r_i(x) ∝ w_i N(x; sqrt(a) m_i, I). (N, K)"""
+    """log r_i(x) = log P(composante i | X_k = x), avec r_i(x) ∝ w_i N(x; sqrt(a) m_i, I). (N, K)
+    C'est lj - logsumexp(lj), écrit à la main : scipy.special.logsumexp coûte ~5 ms par appel, et cette
+    fonction est appelée à chaque pas des échantillonneurs."""
     lj = _log_joint(x, a, prior)
-    return lj - logsumexp(lj, axis=1, keepdims=True)
+    lj = lj - lj.max(axis=1, keepdims=True)                         # on soustrait le max : pas de exp(-1000) = 0
+    return lj - np.log(np.exp(lj).sum(axis=1, keepdims=True))
 
 
-def denoiser(x, a, prior):
-    """Débruiteur exact x̂_0(x) = E[X_0 | X_k = x] = sqrt(a) x + (1 - a) sum_i r_i(x) m_i. (N, d)"""
-    r = np.exp(log_responsibilities(x, a, prior))
+def denoiser(x, a, prior, r=None):
+    """Débruiteur exact x̂_0(x) = E[X_0 | X_k = x] = sqrt(a) x + (1 - a) sum_i r_i(x) m_i. (N, d)
+    r (optionnel) : les responsabilités en x si on les a déjà, pour ne pas les recalculer."""
+    if r is None:
+        r = np.exp(log_responsibilities(x, a, prior))
     return np.sqrt(a) * x + (1 - a) * r @ prior.means
 
 
@@ -144,12 +162,14 @@ def score(x, a, prior):
     return -x + np.sqrt(a) * r @ prior.means
 
 
-def denoiser_jvp(x, a, prior, v):
+def denoiser_jvp(x, a, prior, v, r=None):
     """J(x) v, où J = ∂x̂_0/∂x = sqrt(a) (I + (1 - a) C(x)) et C(x) = sum_i r_i (m_i - m̄)(m_i - m̄)^T
     (covariance des centres sous les responsabilités, m̄ = sum_i r_i m_i).
-    J est symétrique : J^T v = J v, d'où les gradients du type ∇_x f(x̂_0(x)) = J(x) ∇f(x̂_0). (N, d)"""
+    J est symétrique : J^T v = J v, d'où les gradients du type ∇_x f(x̂_0(x)) = J(x) ∇f(x̂_0). (N, d)
+    r (optionnel) : les responsabilités en x si on les a déjà, pour ne pas les recalculer."""
     m = prior.means
-    r = np.exp(log_responsibilities(x, a, prior))                  # (N, K)
+    if r is None:
+        r = np.exp(log_responsibilities(x, a, prior))              # (N, K)
     mbar = r @ m                                                     # (N, d)
     Cv = (r * (v @ m.T)) @ m - mbar * (mbar * v).sum(1, keepdims=True)
     return np.sqrt(a) * (v + (1 - a) * Cv)
@@ -167,12 +187,20 @@ def denoiser_jacobian(x, a, prior):
 # ---------------------------------------------------------------------------------------------
 # 3. Pont gaussien et DDPM
 # ---------------------------------------------------------------------------------------------
+def bridge_coefs(aj, ak):
+    """Les coefficients du pont : X_j | X_0 = x0, X_k = xk ~ N(c0 x0 + c1 xk, var I) (j <= k, k >= 1).
+    Éq. (A.2)-(A.3), aj = alphas[j], ak = alphas[k]. DCPS a besoin de c0 et c1 pour dériver la moyenne."""
+    c0 = np.sqrt(aj) * (1 - ak / aj) / (1 - ak)
+    c1 = np.sqrt(ak / aj) * (1 - aj) / (1 - ak)
+    var = (1 - aj) * (1 - ak / aj) / (1 - ak)
+    return c0, c1, var
+
+
 def bridge_mean_var(x0, xk, aj, ak):
     """Loi de X_j sachant X_0 = x0 et X_k = xk (j < k) : N(mean, var I). Éq. (A.2)-(A.3).
     aj = alphas[j], ak = alphas[k]."""
-    mean = (np.sqrt(aj) * (1 - ak / aj) / (1 - ak)) * x0 + (np.sqrt(ak / aj) * (1 - aj) / (1 - ak)) * xk
-    var = (1 - aj) * (1 - ak / aj) / (1 - ak)
-    return mean, var
+    c0, c1, var = bridge_coefs(aj, ak)
+    return c0 * x0 + c1 * xk, var
 
 
 def ddpm_mean_var(x_next, k, alphas, prior):
@@ -252,7 +280,81 @@ def grad_log_g_dps(x, a, prior, pb):
 
 
 # ---------------------------------------------------------------------------------------------
-# 6. Métrique
+# 6. DCPS (Janati et al. 2024, Algorithme 1 et Annexe A.2)
+#    On coupe [0, n] en L blocs 0 = k_0 < k_1 < ... < k_L = n. Dans le bloc l (de k_{l+1} à k_l), le vrai
+#    cost-to-go est remplacé par un potentiel intermédiaire g_l, plus simple, vu depuis X_m à travers le pont.
+# ---------------------------------------------------------------------------------------------
+def _dcps_bridge(x, a_m, a_l, prior, pb):
+    """Ce qui sert à log ĝ_{m,l} et à son gradient (a_m = alphas[m], a_l = alphas[k_l], k_l <= m, m >= 1) :
+    la moyenne du pont mu(x) = c0 x̂_0(x) + c1 x entre x̂_0(x) et x, ses coefficients, la covariance S
+    et les responsabilités r en x (calculées une seule fois, elles resservent pour la jacobienne)."""
+    c0, c1, var = bridge_coefs(a_l, a_m)
+    r = np.exp(log_responsibilities(x, a_m, prior))                       # (N, K)
+    mu = c0 * denoiser(x, a_m, prior, r) + c1 * x                          # (N, d)
+    S = pb.sigma_y ** 2 * np.eye(len(pb.y)) + var * pb.A @ pb.A.T          # (d_y, d_y)
+    return mu, c0, c1, S, r
+
+
+def log_g_dcps(x, a_m, a_l, prior, pb):
+    """log ĝ_{m,l}(x), le potentiel du bloc l vu depuis X_m = x (éq. 3.6 et A.7). (N,)
+    - Potentiel intermédiaire (éq. 3.10) : g_l(z) = N(sqrt(a_l) y; A z, sigma_y^2 I). Pour k_l = 0, c'est g_0.
+    - ĝ_{m,l}(x) = E[g_l(X_{k_l})] quand X_{k_l} suit le pont N(mu(x), var I) entre x̂_0(x) et x.
+      Comme g_l est gaussien, c'est explicite : N(sqrt(a_l) y; A mu(x), sigma_y^2 I + var A A^T)."""
+    mu, _, _, S, _ = _dcps_bridge(x, a_m, a_l, prior, pb)
+    return log_gauss(np.sqrt(a_l) * pb.y, mu @ pb.A.T, S)
+
+
+def grad_log_g_dcps(x, a_m, a_l, prior, pb):
+    """∇_x log ĝ_{m,l}(x) = (c0 J(x) + c1 I) A^T S^{-1} (sqrt(a_l) y - A mu(x)) : dérivée en chaîne à travers
+    mu(x) = c0 x̂_0(x) + c1 x, avec J = ∂x̂_0/∂x symétrique (même idée que grad_log_g_dps). (N, d)"""
+    mu, c0, c1, S, r = _dcps_bridge(x, a_m, a_l, prior, pb)
+    v = np.linalg.solve(S, (np.sqrt(a_l) * pb.y[None, :] - mu @ pb.A.T).T).T @ pb.A   # gradient en mu, (N, d)
+    return c0 * denoiser_jvp(x, a_m, prior, v, r) + c1 * v
+
+
+def dcps_sample(N, alphas, prior, pb, rng, L=3, M=50, n_grad=2, gamma=1e-2, zeta=1.0):
+    """N tirages approchés du posterior par DCPS. Paramètres par défaut : ceux du papier pour le jouet (Annexe C).
+    L : nombre de blocs ; M : pas de Langevin au début de chaque bloc ; n_grad : pas de gradient par transition
+    (noté K dans le papier) ; gamma : pas de Langevin ; zeta : longueur du pas de gradient normalisé.
+    Les N tirages sont indépendants les uns des autres : pas de particules, pas de poids. (N, d)"""
+    n = len(alphas) - 1
+    ks = np.linspace(0, n, L + 1).round().astype(int)                     # 0 = k_0 < k_1 < ... < k_L = n
+    x = rng.standard_normal((N, prior.d))                                 # X_n ~ N(0, I)
+    for l in range(L - 1, -1, -1):
+        m, a_l = ks[l + 1], alphas[ks[l]]                                 # le bloc l va de m = k_{l+1} à k_l
+
+        # Étape 1 : Langevin « apprivoisé » (éq. A.5-A.6), qui vise pi_m ∝ ĝ_{m,l} p_m.
+        # Le score de p_m est donné par le débruiteur (formule de Tweedie) : c'est score().
+        for _ in range(M):
+            g = grad_log_g_dcps(x, alphas[m], a_l, prior, pb) + score(x, alphas[m], prior)
+            pas = gamma / (1 + gamma * np.linalg.norm(g, axis=1, keepdims=True))   # le gradient est « apprivoisé »
+            x = x + pas * g + np.sqrt(2 * gamma) * rng.standard_normal(x.shape)
+
+        # Étape 2 : on descend le bloc. La transition visée est ∝ ĝ_{j,l}(x_j) p_{j|j+1}(x_j | x_{j+1}).
+        # On l'approche par N(mu, diag(exp(rho))) en minimisant le critère variationnel (éq. 3.8).
+        for j in range(m - 1, ks[l] - 1, -1):
+            mu_p, var_p = ddpm_mean_var(x, j, alphas, prior)              # transition DDPM p_{j|j+1} = N(mu_p, var_p I)
+            if j == 0:                                                    # dernière transition : X_0 = x̂_0(X_1)
+                x = mu_p
+                break
+            mu, rho = mu_p.copy(), np.full_like(x, np.log(var_p))         # initialisation : la transition DDPM
+            for _ in range(n_grad):
+                z = rng.standard_normal(x.shape)
+                xj = mu + np.exp(rho / 2) * z                             # un tirage (astuce de reparamétrisation)
+                g = grad_log_g_dcps(xj, alphas[j], a_l, prior, pb)
+                # Critère (3.8) : -log ĝ(xj) + ||mu - mu_p||^2 / (2 var_p) - 1/2 sum(rho - exp(rho) / var_p)
+                grad_mu = -g + (mu - mu_p) / var_p
+                grad_rho = -g * np.exp(rho / 2) * z / 2 - 0.5 * (1 - np.exp(rho) / var_p)
+                # Pas de gradient normalisé : (mu, rho) avance d'une longueur zeta (Algorithme 1).
+                # Le code officiel normalise mu et rho séparément ; ici on suit le papier.
+                norme = np.linalg.norm(np.hstack([grad_mu, grad_rho]), axis=1, keepdims=True)
+                mu, rho = mu - zeta * grad_mu / norme, rho - zeta * grad_rho / norme
+            x = mu + np.exp(rho / 2) * rng.standard_normal(x.shape)
+    return x
+
+
+# ---------------------------------------------------------------------------------------------
+# 7. Métrique et comparaison des méthodes
 # ---------------------------------------------------------------------------------------------
 def sliced_wasserstein(X, Y, n_proj=1000, seed=0):
     """Distance de Wasserstein tranchée SW_2 entre deux nuages de même taille (N, d) : moyenne, sur des
@@ -264,3 +366,93 @@ def sliced_wasserstein(X, Y, n_proj=1000, seed=0):
     theta /= np.linalg.norm(theta, axis=0, keepdims=True)
     px, py = np.sort(X @ theta, axis=0), np.sort(Y @ theta, axis=0)
     return float(np.sqrt(((px - py) ** 2).mean()))
+
+
+def exact_sample(N, alphas, prior, pb, rng):
+    """N tirages du vrai posterior, avec la signature d'un échantillonneur (alphas ne sert pas).
+    Passé à evaluer(), il donne le « plancher » : la distance SW entre deux nuages finis du même posterior,
+    c'est-à-dire le bruit de la mesure elle-même. Aucune méthode ne peut faire mieux en moyenne."""
+    return exact_posterior(prior, pb).sample(N, rng)
+
+
+def evaluer(sampler, alphas, prior, pb, R=10, N=2000):
+    """Lance R fois sampler(N, alphas, prior, pb, rng) et renvoie les R distances SW au vrai posterior. (R,)
+    Répétition r : la méthode tourne avec la graine r et la référence (N tirages du vrai posterior) a la
+    graine 1000 + r. Deux méthodes évaluées ainsi voient les mêmes graines ET la même référence.
+    Une méthode qui renvoie des points pondérés (filtre particulaire) doit rééchantillonner avant."""
+    post = exact_posterior(prior, pb)
+    sw = np.empty(R)
+    for r in range(R):
+        x = sampler(N, alphas, prior, pb, np.random.default_rng(r))
+        sw[r] = sliced_wasserstein(x, post.sample(N, np.random.default_rng(1000 + r)))
+    return sw
+
+
+# ---------------------------------------------------------------------------------------------
+# 8. L'expérience de la partie 04 : DCPS sur le jouet 2D, 10 répétitions, boxplots
+#    python notebooks/toy.py  ->  resultats/04_dcps_jouet.csv et resultats/04_dcps_jouet.png
+#    Pour ajouter une méthode à la comparaison (DPS, ...) : une ligne de plus dans `methodes`.
+# ---------------------------------------------------------------------------------------------
+if __name__ == "__main__":
+    from functools import partial
+    from pathlib import Path
+
+    import matplotlib.pyplot as plt
+
+    BLEU, ORANGE = "#2a78d6", "#eb6834"         # bleu = vrai posterior, orange = DCPS (couleurs du notebook 01)
+    R, N = 10, 2000
+    prior, alphas = make_prior(d=2, seed=0), make_alphas(n=1000)
+    sigmas = [1.0, 0.1]                         # sigma_y = 1 : le problème du notebook 01 ; 0.1 : observation précise
+    methodes = {                                # nom -> sampler(N, alphas, prior, pb, rng)
+        "plancher": exact_sample,               # vrai posterior contre vrai posterior : le bruit de la mesure SW
+        "DCPS M=50": partial(dcps_sample, M=50),
+        "DCPS M=500": partial(dcps_sample, M=500),
+    }
+
+    res = {}
+    for s in sigmas:
+        pb = make_problem(prior, d_y=1, sigma_y=s, seed=10)   # mêmes A, x* et bruit : seul sigma_y change
+        for nom, sampler in methodes.items():
+            res[nom, s] = evaluer(sampler, alphas, prior, pb, R, N)
+            print(f"sigma_y = {s:<4} {nom:<11} SW médiane = {np.median(res[nom, s]):.3f}  "
+                  f"(min {res[nom, s].min():.3f}, max {res[nom, s].max():.3f})")
+
+    dossier = Path(__file__).resolve().parent.parent / "resultats"
+    dossier.mkdir(exist_ok=True)
+    with open(dossier / "04_dcps_jouet.csv", "w", encoding="utf-8") as f:   # un fichier facile à fusionner
+        f.write("methode,sigma_y,repetition,sliced_wasserstein\n")
+        for (nom, s), sw in res.items():
+            for r, v in enumerate(sw):
+                f.write(f"{nom},{s},{r},{v:.4f}\n")
+
+    # Figure : à gauche, une répétition (sigma_y = 1) ; à droite, les R répétitions pour chaque sigma_y
+    plt.rcParams.update({"axes.spines.top": False, "axes.spines.right": False, "axes.grid": True,
+                         "grid.alpha": 0.25})
+    fig, axes = plt.subplots(1, 1 + len(sigmas), figsize=(14, 4.4), gridspec_kw={"width_ratios": [1.3, 1, 1]})
+    pb = make_problem(prior, d_y=1, sigma_y=1.0, seed=10)
+    x_dcps = dcps_sample(N, alphas, prior, pb, np.random.default_rng(0), M=500)    # = répétition 0 d'evaluer
+    x_vrai = exact_posterior(prior, pb).sample(N, np.random.default_rng(1000))      # = sa référence
+    ax = axes[0]
+    ax.scatter(*x_dcps.T, s=3, color=ORANGE, alpha=0.5, label="DCPS, M = 500")
+    ax.scatter(*x_vrai.T, s=3, color=BLEU, alpha=0.5, label="vrai posterior")   # par-dessus : l'orange visible = erreur
+    t = np.linspace(-22, 22, 2)
+    ax.plot(t, (pb.y[0] - pb.A[0, 0] * t) / pb.A[0, 1], color="black", lw=1, ls="--", label="droite $Ax = y$")
+    ax.set_xlim(-22, 22); ax.set_ylim(-22, 22); ax.set_aspect("equal")
+    ax.set_title(r"Une répétition ($\sigma_y$ = 1)"); ax.legend(fontsize=8, markerscale=4, loc="lower left")
+
+    jitter = np.random.default_rng(1)
+    for ax, s in zip(axes[1:], sigmas):
+        ax.boxplot([res[nom, s] for nom in methodes], tick_labels=list(methodes), widths=0.5, showfliers=False,
+                   medianprops=dict(color="black", lw=1.5))                # les points sont tracés juste après
+        for i, nom in enumerate(methodes, start=1):
+            ax.scatter(i + jitter.uniform(-0.08, 0.08, R), res[nom, s], s=16, zorder=3,
+                       color=BLEU if nom == "plancher" else ORANGE)
+        ax.set_title(rf"$\sigma_y$ = {s} ({R} répétitions)")
+        ax.set_ylabel("distance au vrai posterior (sliced Wasserstein)")
+    haut = max(ax.get_ylim()[1] for ax in axes[1:])
+    for ax in axes[1:]:
+        ax.set_ylim(0, haut)                                 # même échelle pour comparer les deux sigma_y
+    fig.suptitle(r"DCPS sur le jouet 2D (L = 3, K = 2, $\zeta$ = 1, $\gamma$ = 0,01 ; N = 2000 tirages)")
+    fig.tight_layout()
+    fig.savefig(dossier / "04_dcps_jouet.png", dpi=130)
+    print("résultats écrits dans", dossier)

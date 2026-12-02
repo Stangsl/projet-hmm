@@ -18,10 +18,13 @@ Une explication simple du papier se trouve dans [notes/comprendre_le_papier.md](
   DDPM avec débruiteur exact, problème inverse et vrai posterior, échantillonnage préférentiel et dégénérescence des poids.
 - [ ] **02 — Filtre particulaire** sur le modèle de Feynman–Kac (éq. 2.4), avec `particles`, sur le jouet 2D.
 - [ ] **03 — DPS** (méthode de référence) sur le jouet.
-- [x] **04 — DCPS** sur le jouet ([dcps_jouet.py](notebooks/dcps_jouet.py), résultats dans [resultats/](resultats/)) :
+- [x] **04 — DCPS** sur le jouet ([toy.py](notebooks/toy.py), section 6 ; résultats dans [resultats/](resultats/)) :
   Algorithme 1 du papier en numpy, comparé au vrai posterior (sliced Wasserstein, 10 répétitions, boxplots), pour
   $\sigma_y = 1$ et $0{,}1$. DCPS reste loin du vrai posterior (biais) ; $M = 500$ pas de Langevin aide pour
-  $\sigma_y = 1$, mais pas pour $\sigma_y = 0{,}1$. Pour comparer une autre méthode : `evaluer(ma_methode)` (mêmes graines).
+  $\sigma_y = 1$, mais pas pour $\sigma_y = 0{,}1$. Relancer : `python notebooks/toy.py`.
+  Pour comparer une autre méthode (mêmes graines, même référence, même métrique) :
+  `evaluer(ma_methode, alphas, prior, pb)`, avec `ma_methode(N, alphas, prior, pb, rng)` ; pour l'ajouter à la
+  figure, une ligne dans le dictionnaire `methodes` en bas de `toy.py`.
 - [ ] **05 — Poisson** : d'abord sur le jouet (intensités positives, posterior calculable sur une grille 2D),
   puis sur de petites images avec un modèle pré-entraîné (à choisir).
 - [ ] **06 — Bonus** : comparaison avec MCGdiff (Cardoso et al., 2024).
@@ -31,7 +34,7 @@ Une explication simple du papier se trouve dans [notes/comprendre_le_papier.md](
 ## Organisation
 
 ```
-notebooks/   les notebooks, numérotés dans l'ordre (+ dcps_jouet.py : DCPS sur le jouet, partie 04)
+notebooks/   les notebooks, numérotés dans l'ordre (+ toy.py : le jouet en forme close, DCPS, comparaison des méthodes)
 resultats/   les résultats des expériences (CSV, figures), un fichier par partie
 notes/       explications écrites (papier, calculs)
 papiers/     PDF des articles (non versionnés, voir .gitignore)
