@@ -18,7 +18,10 @@ Une explication simple du papier se trouve dans [notes/comprendre_le_papier.md](
   DDPM avec débruiteur exact, problème inverse et vrai posterior, échantillonnage préférentiel et dégénérescence des poids.
 - [ ] **02 — Filtre particulaire** sur le modèle de Feynman–Kac (éq. 2.4), avec `particles`, sur le jouet 2D.
 - [ ] **03 — DPS** (méthode de référence) sur le jouet.
-- [ ] **04 — DCPS** sur le jouet, comparé au vrai posterior (10 répétitions, boxplots).
+- [x] **04 — DCPS** sur le jouet ([dcps_jouet.py](notebooks/dcps_jouet.py), résultats dans [resultats/](resultats/)) :
+  Algorithme 1 du papier en numpy, comparé au vrai posterior (sliced Wasserstein, 10 répétitions, boxplots), pour
+  $\sigma_y = 1$ et $0{,}1$. DCPS reste loin du vrai posterior (biais) ; $M = 500$ pas de Langevin aide pour
+  $\sigma_y = 1$, mais pas pour $\sigma_y = 0{,}1$. Pour comparer une autre méthode : `evaluer(ma_methode)` (mêmes graines).
 - [ ] **05 — Poisson** : d'abord sur le jouet (intensités positives, posterior calculable sur une grille 2D),
   puis sur de petites images avec un modèle pré-entraîné (à choisir).
 - [ ] **06 — Bonus** : comparaison avec MCGdiff (Cardoso et al., 2024).
@@ -30,7 +33,8 @@ Oral de 15 minutes.
 ## Organisation
 
 ```
-notebooks/   les notebooks, numérotés dans l'ordre
+notebooks/   les notebooks, numérotés dans l'ordre (+ dcps_jouet.py : DCPS sur le jouet, partie 04)
+resultats/   les résultats des expériences (CSV, figures), un fichier par partie
 notes/       explications écrites (papier, calculs)
 papiers/     PDF des articles (non versionnés, voir .gitignore)
 ```
