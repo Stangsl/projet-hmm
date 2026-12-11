@@ -16,8 +16,8 @@ Une explication simple du papier se trouve dans [notes/comprendre_le_papier.md](
 
 - [x] **01 — Jouet 2D** ([notebook](notebooks/01_premiers_pas_jouet_2D.ipynb)) : prior mélange gaussien, bruitage,
   DDPM avec débruiteur exact, problème inverse et vrai posterior, échantillonnage préférentiel et dégénérescence des poids.
-- [ ] **02 — Filtre particulaire** sur le modèle de Feynman–Kac (éq. 2.4), avec `particles`, sur le jouet 2D.
-- [ ] **03 — DPS** (méthode de référence) sur le jouet.
+- [x] **02 — Filtre particulaire** sur le modèle de Feynman–Kac (éq. 2.4), avec `particles`, sur le jouet 2D.
+- [x] **03 — DPS** (méthode de référence) sur le jouet.
 - [x] **04 — DCPS** sur le jouet ([toy.py](notebooks/toy.py), section 6 ; résultats dans [resultats/](resultats/)) :
   Algorithme 1 du papier en numpy, comparé au vrai posterior (sliced Wasserstein, 10 répétitions, boxplots), pour
   $\sigma_y = 1$ et $0{,}1$. DCPS reste loin du vrai posterior (biais) ; $M = 500$ pas de Langevin aide pour
