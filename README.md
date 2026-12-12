@@ -7,18 +7,16 @@ Projet ENSAE, cours *Modèles de Markov cachés et Monte Carlo séquentiel* (N. 
 
 **Objectif :** reproduire une partie des expériences numériques, en numpy (et avec le paquet
 [`particles`](https://github.com/nchopin/particles)), sur des problèmes simples :
-d'abord un jouet en 2D où le vrai posterior est connu, puis le **débruitage de Poisson** sur de petites images,
-avec un modèle de diffusion **pré-entraîné**.
+nous choisissons un toy model en 2D où le vrai posterior est connu.
 
-Une explication simple du papier se trouve dans [notes/comprendre_le_papier.md](notes/comprendre_le_papier.md).
 
 ## Avancement
 
 - [x] **01 — Jouet 2D** ([notebook](notebooks/01_premiers_pas_jouet_2D.ipynb)) : prior mélange gaussien, bruitage,
   DDPM avec débruiteur exact, problème inverse et vrai posterior, échantillonnage préférentiel et dégénérescence des poids.
-- [x] **02 — Filtre particulaire** sur le modèle de Feynman–Kac (éq. 2.4), avec `particles`, sur le jouet 2D.
+- [x] **02 — SMC sampler** sur le modèle de Feynman–Kac (éq. 2.4), avec `particles`, sur le toy model 2D. 
 - [x] **03 — DPS** (méthode de référence) sur le jouet.
-- [x] **04 — DCPS** sur le jouet ([toy.py](notebooks/toy.py), section 6 ; résultats dans [resultats/](resultats/)) :
+- [x] **04 — DCPS** sur le toy model ([toy.py](notebooks/toy.py), section 6 ; résultats dans [resultats/](resultats/)) :
   Algorithme 1 du papier en numpy, comparé au vrai posterior (sliced Wasserstein, 10 répétitions, boxplots), pour
   $\sigma_y = 1$ et $0{,}1$. DCPS reste loin du vrai posterior (biais) ; $M = 500$ pas de Langevin aide pour
   $\sigma_y = 1$, mais pas pour $\sigma_y = 0{,}1$. Relancer : `python notebooks/toy.py`.
